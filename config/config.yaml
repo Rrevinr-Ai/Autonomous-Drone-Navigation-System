@@ -66,6 +66,14 @@ communication:
   host: 0.0.0.0
   port: 5000
   update_rate: 10  # Hz
+  connection_timeout: 300  # seconds (5 minutes)
+  heartbeat_interval: 30  # seconds
+  allowed_origins:  # CORS origins (use ["*"] for development, restrict in production)
+    - "http://localhost:3000"
+    - "http://localhost:5000"
+    - "http://127.0.0.1:3000"
+    - "http://127.0.0.1:5000"
+    - "*"  # Allow all for development
 
 safety:
   failsafe: {}

@@ -826,14 +826,24 @@ class MainWindow(QMainWindow):
         # Update obstacles detected
         if 'obstacles_detected' in telemetry:
             obstacles = int(telemetry['obstacles_detected'])
+            # Check table item name - might be "Obstacles Detected" or "Obstacles ..."
             self._update_table_item("Obstacles Detected", str(obstacles))
+            # Also try alternative name
+            self._update_table_item("Obstacles ...", str(obstacles))
     
     def _update_table_item(self, param: str, value: str):
         """Update a specific table item"""
+        found = False
         for i in range(self.telemetry_table.rowCount()):
-            if self.telemetry_table.item(i, 0) and self.telemetry_table.item(i, 0).text() == param:
+            item = self.telemetry_table.item(i, 0)
+            if item and item.text() == param:
                 self.telemetry_table.setItem(i, 1, QTableWidgetItem(value))
+                found = True
+                logger.debug(f"Updated table: {param} = {value}")
                 break
+        
+        if not found:
+            logger.warning(f"Could not find table item: {param}")
     
     def add_log(self, message: str):
         """Add message to log"""

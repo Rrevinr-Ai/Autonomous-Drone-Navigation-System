@@ -7,8 +7,9 @@ import logging
 import json
 import asyncio
 import threading
+import time
 from typing import Dict, Any, Set, Optional
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, WebSocketException
 from fastapi.middleware.cors import CORSMiddleware
 import uvicorn
 
@@ -30,29 +31,44 @@ class TelemetryServer:
         self.port = config.get('port', 5000)
         self.update_rate = config.get('update_rate', 10)  # Hz
         
-        # FastAPI app
-        self.app = FastAPI(title="Drone Telemetry Server")
+        # CORS configuration - allow specific origins for security
+        allowed_origins = config.get('allowed_origins', [
+            "http://localhost:3000",
+            "http://localhost:5000",
+            "http://127.0.0.1:3000",
+            "http://127.0.0.1:5000",
+            "*"  # Allow all for development, restrict in production
+        ])
         
-        # CORS middleware
+        # FastAPI app
+        self.app = FastAPI(title="Drone Telemetry Server", version="2.0.0")
+        
+        # CORS middleware with configurable origins
         self.app.add_middleware(
             CORSMiddleware,
-            allow_origins=["*"],
+            allow_origins=allowed_origins if "*" not in allowed_origins else ["*"],
             allow_credentials=True,
             allow_methods=["*"],
             allow_headers=["*"],
         )
         
-        # WebSocket connections
+        # WebSocket connections with metadata
         self.active_connections: Set[WebSocket] = set()
+        self.connection_metadata: Dict[WebSocket, Dict[str, Any]] = {}
         
         # Event loop reference for sending data
         self.server_loop: Optional[asyncio.AbstractEventLoop] = None
+        self.server_thread: Optional[threading.Thread] = None
+        
+        # Connection management
+        self.connection_timeout = config.get('connection_timeout', 300)  # 5 minutes
+        self.heartbeat_interval = config.get('heartbeat_interval', 30)  # 30 seconds
         
         # Setup routes
         self._setup_routes()
         
         self.is_running = False
-        self.server_task = None
+        self._shutdown_event = threading.Event()
     
     def _setup_routes(self):
         """Setup FastAPI routes"""
@@ -74,165 +90,299 @@ class TelemetryServer:
             await self._handle_mission_connection(websocket)
     
     async def _handle_telemetry_connection(self, websocket: WebSocket):
-        """Handle telemetry WebSocket connection"""
-        await websocket.accept()
-        self.active_connections.add(websocket)
-        logger.info(f"✅ New telemetry connection established! Total connections: {len(self.active_connections)}")
-        
+        """Handle telemetry WebSocket connection with improved lifecycle management"""
         try:
+            await websocket.accept()
+            self.active_connections.add(websocket)
+            self.connection_metadata[websocket] = {
+                'connected_at': time.time(),
+                'last_heartbeat': time.time(),
+                'type': 'telemetry'
+            }
+            logger.info(f"✅ New telemetry connection established! Total connections: {len(self.active_connections)}")
+            
             while True:
                 # Receive any client messages (ping/keepalive)
                 try:
-                    data = await asyncio.wait_for(websocket.receive_text(), timeout=1.0)
+                    data = await asyncio.wait_for(websocket.receive_text(), timeout=self.heartbeat_interval)
                     # Handle ping/pong
                     if data == "ping":
                         await websocket.send_text("pong")
+                        if websocket in self.connection_metadata:
+                            self.connection_metadata[websocket]['last_heartbeat'] = time.time()
+                    elif data.startswith("heartbeat"):
+                        # Update heartbeat timestamp
+                        if websocket in self.connection_metadata:
+                            self.connection_metadata[websocket]['last_heartbeat'] = time.time()
                 except asyncio.TimeoutError:
-                    # Timeout is normal - just continue waiting
-                    pass
+                    # Check if connection has timed out
+                    if websocket in self.connection_metadata:
+                        elapsed = time.time() - self.connection_metadata[websocket]['last_heartbeat']
+                        if elapsed > self.connection_timeout:
+                            logger.warning(f"Connection timeout after {elapsed:.1f}s")
+                            break
+                except WebSocketException as e:
+                    logger.warning(f"WebSocket exception: {e}")
+                    break
         except WebSocketDisconnect:
             pass
         except Exception as e:
             logger.warning(f"WebSocket error: {e}")
         finally:
             self.active_connections.discard(websocket)
+            self.connection_metadata.pop(websocket, None)
             logger.info(f"Telemetry connection closed. Total connections: {len(self.active_connections)}")
     
     async def _handle_mission_connection(self, websocket: WebSocket):
-        """Handle mission WebSocket connection"""
-        await websocket.accept()
-        self.active_connections.add(websocket)
-        logger.info(f"New mission connection. Total connections: {len(self.active_connections)}")
-        
+        """Handle mission WebSocket connection with improved error handling"""
         try:
+            await websocket.accept()
+            self.active_connections.add(websocket)
+            self.connection_metadata[websocket] = {
+                'connected_at': time.time(),
+                'last_heartbeat': time.time(),
+                'type': 'mission'
+            }
+            logger.info(f"✅ New mission connection. Total connections: {len(self.active_connections)}")
+            
             while True:
-                data = await websocket.receive_text()
-                # Process mission commands from client
-                await websocket.send_text(json.dumps({"ack": "mission_received"}))
+                try:
+                    data = await asyncio.wait_for(websocket.receive_text(), timeout=self.heartbeat_interval)
+                    # Process mission commands from client
+                    try:
+                        command = json.loads(data)
+                        # Validate command structure
+                        if isinstance(command, dict):
+                            await websocket.send_text(json.dumps({"ack": "mission_received", "command": command.get("type", "unknown")}))
+                            if websocket in self.connection_metadata:
+                                self.connection_metadata[websocket]['last_heartbeat'] = time.time()
+                        else:
+                            await websocket.send_text(json.dumps({"error": "Invalid command format"}))
+                    except json.JSONDecodeError:
+                        await websocket.send_text(json.dumps({"error": "Invalid JSON format"}))
+                except asyncio.TimeoutError:
+                    # Check connection timeout
+                    if websocket in self.connection_metadata:
+                        elapsed = time.time() - self.connection_metadata[websocket]['last_heartbeat']
+                        if elapsed > self.connection_timeout:
+                            logger.warning(f"Mission connection timeout after {elapsed:.1f}s")
+                            break
+                except WebSocketException as e:
+                    logger.warning(f"WebSocket exception: {e}")
+                    break
         except WebSocketDisconnect:
-            self.active_connections.remove(websocket)
+            pass
+        except Exception as e:
+            logger.warning(f"Mission connection error: {e}")
+        finally:
+            self.active_connections.discard(websocket)
+            self.connection_metadata.pop(websocket, None)
             logger.info(f"Mission connection closed. Total connections: {len(self.active_connections)}")
     
     def start(self):
-        """Start telemetry server"""
+        """Start telemetry server with improved initialization"""
+        if self.is_running:
+            logger.warning("Telemetry server is already running")
+            return
+        
         def run_server():
             # Create new event loop for this thread
             loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
             self.server_loop = loop  # Store reference for thread-safe sending
-            config = uvicorn.Config(self.app, host=self.host, port=self.port, log_level="info")
+            config = uvicorn.Config(
+                self.app, 
+                host=self.host, 
+                port=self.port, 
+                log_level="info",
+                access_log=True
+            )
             server = uvicorn.Server(config)
-            loop.run_until_complete(server.serve())
+            try:
+                loop.run_until_complete(server.serve())
+            except Exception as e:
+                logger.error(f"Server error: {e}")
+            finally:
+                loop.close()
         
         # Start server in background thread
         self.server_thread = threading.Thread(target=run_server, daemon=True, name="TelemetryServer")
         self.server_thread.start()
         
         # Give server time to start and get event loop
-        import time
-        time.sleep(0.5)
+        max_wait = 5  # seconds
+        waited = 0
+        while waited < max_wait and (not self.server_loop or not self.server_loop.is_running()):
+            time.sleep(0.1)
+            waited += 0.1
         
-        logger.info(f"Telemetry Server started on {self.host}:{self.port}")
-        logger.info(f"WebSocket endpoints: ws://localhost:{self.port}/ws/telemetry, ws://localhost:{self.port}/ws/mission")
-        self.is_running = True
+        if self.server_loop and self.server_loop.is_running():
+            logger.info(f"✅ Telemetry Server started on {self.host}:{self.port}")
+            logger.info(f"📡 WebSocket endpoints:")
+            logger.info(f"   - ws://localhost:{self.port}/ws/telemetry")
+            logger.info(f"   - ws://localhost:{self.port}/ws/mission")
+            logger.info(f"🌐 HTTP endpoints:")
+            logger.info(f"   - http://localhost:{self.port}/")
+            logger.info(f"   - http://localhost:{self.port}/health")
+            self.is_running = True
+        else:
+            logger.error("Failed to start telemetry server - event loop not available")
+            self.is_running = False
     
     async def _broadcast_to_connections(self, message: Dict[str, Any], endpoint: str = "telemetry"):
-        """Broadcast message to all active connections"""
+        """Broadcast message to all active connections with improved error handling"""
         if not self.active_connections:
-            logger.warning("⚠️ No active connections to send telemetry to")
-            return
+            return  # Silent return - no need to log warning on every update
         
-        message_json = json.dumps(message)
+        message_json = json.dumps(message, default=str)  # Handle non-serializable types
         disconnected = set()
         
-        logger.info(f"📨 Broadcasting to {len(self.active_connections)} connections: {message.get('type', 'unknown')}")
+        # Filter connections by endpoint type if needed
+        target_connections = [
+            conn for conn in self.active_connections
+            if self.connection_metadata.get(conn, {}).get('type', 'telemetry') == endpoint
+        ] if endpoint != "telemetry" else list(self.active_connections)
         
-        for connection in list(self.active_connections):  # Create a copy to iterate safely
+        if not target_connections:
+            return
+        
+        for connection in target_connections:
             try:
                 await connection.send_text(message_json)
-                logger.info(f"✅ Telemetry sent successfully to connection")
+            except (WebSocketDisconnect, WebSocketException) as e:
+                logger.debug(f"Connection disconnected during broadcast: {e}")
+                disconnected.add(connection)
             except Exception as e:
-                logger.warning(f"❌ Failed to send to connection: {e}")
+                logger.warning(f"Failed to send to connection: {e}")
                 disconnected.add(connection)
         
         # Remove disconnected connections
-        self.active_connections -= disconnected
+        for conn in disconnected:
+            self.active_connections.discard(conn)
+            self.connection_metadata.pop(conn, None)
+        
+        if disconnected:
+            logger.info(f"Removed {len(disconnected)} disconnected connection(s). Active: {len(self.active_connections)}")
     
     def send_telemetry(self, data: Dict[str, Any]):
         """
-        Send telemetry data to clients
+        Send telemetry data to clients with improved error handling
         
         Args:
             data: Telemetry data dictionary
         """
         if not self.is_running:
-            logger.warning("⚠️ Telemetry server not running - cannot send data")
-            return
+            return  # Silent return if server not running
         
         if not self.active_connections:
-            logger.warning("⚠️ No active WebSocket connections - GUI may not be connected")
-            return
+            return  # Silent return if no connections (prevents log spam)
         
-        message = {"type": "telemetry", "data": data}
-        logger.info(f"📤 TelemetryServer: Broadcasting to {len(self.active_connections)} connections")
-        logger.info(f"   Data keys: {list(data.keys())}")
-        logger.info(f"   Position: {data.get('position', {})}")
-        logger.info(f"   Orientation: {data.get('orientation', {})}")
-        logger.info(f"   Velocity: {data.get('velocity', {})}")
-        logger.info(f"   Obstacles: {data.get('obstacles_detected', 0)}")
+        message = {"type": "telemetry", "data": data, "timestamp": time.time()}
         
         # Use the server's event loop for thread-safe sending
         if self.server_loop and self.server_loop.is_running():
             try:
-                future = asyncio.run_coroutine_threadsafe(
-                    self._broadcast_to_connections(message),
+                asyncio.run_coroutine_threadsafe(
+                    self._broadcast_to_connections(message, endpoint="telemetry"),
                     self.server_loop
                 )
-                # Don't wait for result, just schedule it
-                logger.info("✅ Telemetry scheduled for sending via server loop")
             except Exception as e:
-                logger.warning(f"❌ Failed to send telemetry via server loop: {e}")
+                logger.warning(f"Failed to schedule telemetry broadcast: {e}")
         else:
             # Fallback: try to get any running loop
             try:
                 loop = asyncio.get_event_loop()
                 if loop.is_running():
-                    asyncio.create_task(self._broadcast_to_connections(message))
+                    asyncio.create_task(self._broadcast_to_connections(message, endpoint="telemetry"))
                 else:
-                    loop.run_until_complete(self._broadcast_to_connections(message))
+                    loop.run_until_complete(self._broadcast_to_connections(message, endpoint="telemetry"))
             except RuntimeError:
-                logger.warning("No event loop available for sending telemetry")
+                logger.debug("No event loop available for sending telemetry")
     
     def send_mission_update(self, update: Dict[str, Any]):
         """
-        Send mission update
+        Send mission update with improved error handling
         
         Args:
             update: Mission update data
         """
-        if self.is_running and self.active_connections:
+        if not self.is_running or not self.active_connections:
+            return
+        
+        message = {"type": "mission_update", "data": update, "timestamp": time.time()}
+        
+        # Use the server's event loop for thread-safe sending
+        if self.server_loop and self.server_loop.is_running():
+            try:
+                asyncio.run_coroutine_threadsafe(
+                    self._broadcast_to_connections(message, endpoint="mission"),
+                    self.server_loop
+                )
+            except Exception as e:
+                logger.warning(f"Failed to schedule mission update broadcast: {e}")
+        else:
+            # Fallback: try to get any running loop
             try:
                 loop = asyncio.get_event_loop()
                 if loop.is_running():
-                    asyncio.create_task(self._broadcast_to_connections({"type": "mission_update", "data": update}))
+                    asyncio.create_task(self._broadcast_to_connections(message, endpoint="mission"))
                 else:
-                    loop.run_until_complete(self._broadcast_to_connections({"type": "mission_update", "data": update}))
+                    loop.run_until_complete(self._broadcast_to_connections(message, endpoint="mission"))
             except RuntimeError:
-                asyncio.run(self._broadcast_to_connections({"type": "mission_update", "data": update}))
+                logger.debug("No event loop available for sending mission update")
     
     def update(self):
-        """Update telemetry server"""
-        pass
+        """Update telemetry server - cleanup stale connections"""
+        if not self.is_running:
+            return
+        
+        # Clean up stale connections (those that haven't sent heartbeat)
+        current_time = time.time()
+        stale_connections = []
+        
+        for connection, metadata in list(self.connection_metadata.items()):
+            elapsed = current_time - metadata.get('last_heartbeat', metadata.get('connected_at', 0))
+            if elapsed > self.connection_timeout:
+                stale_connections.append(connection)
+        
+        if stale_connections:
+            logger.info(f"Cleaning up {len(stale_connections)} stale connection(s)")
+            for conn in stale_connections:
+                self.active_connections.discard(conn)
+                self.connection_metadata.pop(conn, None)
+                # Try to close gracefully
+                if self.server_loop and self.server_loop.is_running():
+                    try:
+                        asyncio.run_coroutine_threadsafe(conn.close(), self.server_loop)
+                    except Exception:
+                        pass
     
     def shutdown(self):
-        """Shutdown telemetry server"""
+        """Shutdown telemetry server with proper cleanup"""
+        if not self.is_running:
+            return
+        
+        logger.info("Shutting down Telemetry Server...")
         self.is_running = False
-        # Close all connections
-        for connection in list(self.active_connections):
-            try:
-                asyncio.run(connection.close())
-            except:
-                pass
+        self._shutdown_event.set()
+        
+        # Close all connections properly using the server's event loop
+        if self.server_loop and self.server_loop.is_running():
+            for connection in list(self.active_connections):
+                try:
+                    asyncio.run_coroutine_threadsafe(connection.close(), self.server_loop)
+                except Exception as e:
+                    logger.debug(f"Error closing connection during shutdown: {e}")
+        
+        # Clear connections
         self.active_connections.clear()
-        logger.info("Telemetry Server shut down")
+        self.connection_metadata.clear()
+        
+        # Wait for server thread to finish (with timeout)
+        if self.server_thread and self.server_thread.is_alive():
+            self.server_thread.join(timeout=2.0)
+            if self.server_thread.is_alive():
+                logger.warning("Server thread did not shut down gracefully")
+        
+        logger.info("✅ Telemetry Server shut down")
 

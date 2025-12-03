@@ -30,9 +30,9 @@ pandas>=2.0.0
 matplotlib>=3.7.0
 
 # Communication
-websockets>=11.0
-fastapi>=0.104.0
-uvicorn[standard]>=0.24.0
+websockets>=13.0
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
 
 # Configuration
 pyyaml>=6.0

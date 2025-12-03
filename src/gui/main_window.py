@@ -35,13 +35,23 @@ class TelemetryReceiver(QThread):
     def run(self):
         """Run WebSocket client"""
         self.running = True
-        asyncio.run(self._connect())
+        # Create new event loop for this thread
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            loop.run_until_complete(self._connect())
+        except Exception as e:
+            logger.error(f"WebSocket client error: {e}", exc_info=True)
+        finally:
+            loop.close()
     
     async def _connect(self):
         """Connect to WebSocket server"""
         uri = f"ws://{self.host}:{self.port}/ws/telemetry"
-        max_retries = 3
+        max_retries = 10  # Increase retries
         retry_count = 0
+        
+        logger.info(f"Attempting to connect to WebSocket: {uri}")
         
         while self.running and retry_count < max_retries:
             try:
@@ -762,9 +772,13 @@ class MainWindow(QMainWindow):
         
         # Debug logging
         if isinstance(telemetry, dict):
-            logger.debug(f"Updating telemetry with keys: {list(telemetry.keys())}")
+            logger.info(f"📥 GUI received telemetry with keys: {list(telemetry.keys())}")
+            logger.info(f"   Position: {telemetry.get('position', {})}")
+            logger.info(f"   Orientation: {telemetry.get('orientation', {})}")
+            logger.info(f"   Velocity: {telemetry.get('velocity', {})}")
+            logger.info(f"   Obstacles: {telemetry.get('obstacles_detected', 'N/A')}")
         else:
-            logger.warning(f"Telemetry is not a dict: {type(telemetry)}")
+            logger.warning(f"❌ Telemetry is not a dict: {type(telemetry)}")
             return
         
         # Update position

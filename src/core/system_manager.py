@@ -125,11 +125,14 @@ class SystemManager:
                 'timestamp': time.time()
             }
             
-            # Get real data from sensor fusion if available
+            # Get real data from sensor fusion if available (only if non-zero values)
             sensor_fusion = self.subsystems.get('sensor_fusion')
             if sensor_fusion and hasattr(sensor_fusion, 'get_fused_data'):
                 fused_data = sensor_fusion.get_fused_data()
-                if fused_data:
+                # Only use fused data if it has meaningful (non-zero) values
+                if fused_data and (fused_data.position.x != 0.0 or fused_data.position.y != 0.0 or 
+                                   fused_data.position.z != 0.0 or fused_data.orientation.roll != 0.0 or
+                                   fused_data.orientation.pitch != 0.0 or fused_data.orientation.yaw != 0.0):
                     telemetry_data['position'] = {
                         'x': fused_data.position.x,
                         'y': fused_data.position.y,
@@ -162,7 +165,10 @@ class SystemManager:
                 telemetry_data['obstacles_detected'] = 0
             
             # Send telemetry
-            logger.debug(f"Sending telemetry: position={telemetry_data.get('position')}, obstacles={telemetry_data.get('obstacles_detected')}")
+            logger.info(f"📡 Sending telemetry: pos=({telemetry_data.get('position', {}).get('x', 0):.2f}, {telemetry_data.get('position', {}).get('y', 0):.2f}, {telemetry_data.get('position', {}).get('z', 0):.2f}), "
+                       f"orient=({telemetry_data.get('orientation', {}).get('roll', 0):.2f}, {telemetry_data.get('orientation', {}).get('pitch', 0):.2f}, {telemetry_data.get('orientation', {}).get('yaw', 0):.2f}), "
+                       f"vel=({telemetry_data.get('velocity', {}).get('x', 0):.2f}, {telemetry_data.get('velocity', {}).get('y', 0):.2f}, {telemetry_data.get('velocity', {}).get('z', 0):.2f}), "
+                       f"obstacles={telemetry_data.get('obstacles_detected', 0)}")
             telemetry_server.send_telemetry(telemetry_data)
     
     def shutdown(self):

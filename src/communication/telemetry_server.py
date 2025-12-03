@@ -77,7 +77,7 @@ class TelemetryServer:
         """Handle telemetry WebSocket connection"""
         await websocket.accept()
         self.active_connections.add(websocket)
-        logger.info(f"New telemetry connection. Total connections: {len(self.active_connections)}")
+        logger.info(f"✅ New telemetry connection established! Total connections: {len(self.active_connections)}")
         
         try:
             while True:
@@ -139,20 +139,20 @@ class TelemetryServer:
     async def _broadcast_to_connections(self, message: Dict[str, Any], endpoint: str = "telemetry"):
         """Broadcast message to all active connections"""
         if not self.active_connections:
-            logger.debug("No active connections to send telemetry to")
+            logger.warning("⚠️ No active connections to send telemetry to")
             return
         
         message_json = json.dumps(message)
         disconnected = set()
         
-        logger.debug(f"Broadcasting to {len(self.active_connections)} connections: {message.get('type', 'unknown')}")
+        logger.info(f"📨 Broadcasting to {len(self.active_connections)} connections: {message.get('type', 'unknown')}")
         
         for connection in list(self.active_connections):  # Create a copy to iterate safely
             try:
                 await connection.send_text(message_json)
-                logger.debug("Telemetry sent successfully")
+                logger.info(f"✅ Telemetry sent successfully to connection")
             except Exception as e:
-                logger.warning(f"Failed to send to connection: {e}")
+                logger.warning(f"❌ Failed to send to connection: {e}")
                 disconnected.add(connection)
         
         # Remove disconnected connections
@@ -166,15 +166,20 @@ class TelemetryServer:
             data: Telemetry data dictionary
         """
         if not self.is_running:
-            logger.debug("Telemetry server not running")
+            logger.warning("⚠️ Telemetry server not running - cannot send data")
             return
         
         if not self.active_connections:
-            logger.debug("No active WebSocket connections")
+            logger.warning("⚠️ No active WebSocket connections - GUI may not be connected")
             return
         
         message = {"type": "telemetry", "data": data}
-        logger.debug(f"Sending telemetry: {len(self.active_connections)} connections, data keys: {list(data.keys())}")
+        logger.info(f"📤 TelemetryServer: Broadcasting to {len(self.active_connections)} connections")
+        logger.info(f"   Data keys: {list(data.keys())}")
+        logger.info(f"   Position: {data.get('position', {})}")
+        logger.info(f"   Orientation: {data.get('orientation', {})}")
+        logger.info(f"   Velocity: {data.get('velocity', {})}")
+        logger.info(f"   Obstacles: {data.get('obstacles_detected', 0)}")
         
         # Use the server's event loop for thread-safe sending
         if self.server_loop and self.server_loop.is_running():
@@ -184,9 +189,9 @@ class TelemetryServer:
                     self.server_loop
                 )
                 # Don't wait for result, just schedule it
-                logger.debug("Telemetry scheduled for sending via server loop")
+                logger.info("✅ Telemetry scheduled for sending via server loop")
             except Exception as e:
-                logger.warning(f"Failed to send telemetry via server loop: {e}")
+                logger.warning(f"❌ Failed to send telemetry via server loop: {e}")
         else:
             # Fallback: try to get any running loop
             try:

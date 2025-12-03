@@ -1,0 +1,76 @@
+# Autonomous Drone Navigation System Configuration
+
+obstacle_detection:
+  enabled_sensors:
+    - vision
+    # - lidar
+    # - ultrasonic
+  detection_range: 50.0  # meters
+  min_safe_distance: 2.0  # meters
+  vision:
+    model_type: yolo  # 'yolo' or 'cnn'
+    model_path: ML_Model/yolo11n.pt  # Path to YOLO model
+    confidence_threshold: 0.5
+    camera_id: 0
+
+gps_navigation:
+  gps_port: /dev/ttyUSB1
+  baud_rate: 9600
+  update_rate: 10  # Hz
+  geofence_enabled: true
+  geofence_boundary: []  # List of boundary points
+
+vision_navigation:
+  camera_id: 0
+  use_stereo: false
+  visual_odometry_enabled: true
+  slam_enabled: false
+  object_recognition_enabled: true
+
+path_planning:
+  algorithm: a_star  # 'a_star', 'd_star', 'rrt', 'rrt_star'
+  replan_enabled: true
+  replan_threshold: 5.0  # meters
+
+sensor_fusion:
+  algorithm: kalman_filter  # 'kalman_filter', 'ekf', 'ukf'
+
+flight_control:
+  takeoff_landing:
+    takeoff_speed: 1.0  # m/s
+    landing_speed: 0.5  # m/s
+    safe_altitude: 2.0  # meters
+  return_to_home:
+    rth_altitude: 20.0  # meters
+    rth_speed: 2.0  # m/s
+    low_battery_threshold: 20.0  # percent
+
+environmental:
+  weather:
+    wind_speed_threshold: 15.0  # m/s
+  terrain:
+    use_lidar: true
+    use_sonar: true
+  low_light:
+    use_thermal: false
+    use_ir: true
+    light_threshold: 50
+
+ai_ml:
+  learning:
+    use_rl: false
+  object_tracking:
+    algorithm: kcf  # 'kcf', 'csrt', 'deep_sort'
+
+communication:
+  host: 0.0.0.0
+  port: 5000
+  update_rate: 10  # Hz
+
+safety:
+  failsafe: {}
+  collision_recovery:
+    recovery_altitude: 5.0  # meters
+    recovery_speed: 1.0  # m/s
+  redundancy: {}
+

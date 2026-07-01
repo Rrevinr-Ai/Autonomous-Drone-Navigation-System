@@ -49,13 +49,22 @@ class VisionNavigator:
         self.camera = None
         self.is_initialized = False
     
-    def start(self):
+    def start(self, skip_camera=False):
         """Start vision navigation"""
-        import cv2
-        self.camera = cv2.VideoCapture(self.camera_id)
-        if not self.camera.isOpened():
-            logger.error(f"Failed to open camera {self.camera_id}")
-            return
+        if not skip_camera:
+            import cv2
+            import platform
+            if platform.system() == 'Windows':
+                self.camera = cv2.VideoCapture(self.camera_id, cv2.CAP_DSHOW)
+            elif hasattr(cv2, 'CAP_V4L2'):
+                self.camera = cv2.VideoCapture(self.camera_id, cv2.CAP_V4L2)
+            else:
+                self.camera = cv2.VideoCapture(self.camera_id)
+            if not self.camera.isOpened():
+                logger.error(f"Failed to open camera {self.camera_id}")
+                return
+        else:
+            logger.info("Camera initialization skipped - GUI will provide frames")
         
         if self.visual_odometry:
             self.visual_odometry.start()

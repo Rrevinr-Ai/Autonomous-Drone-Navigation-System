@@ -71,6 +71,8 @@ class SystemManager:
             if hasattr(subsystem, 'start'):
                 if name == 'obstacle_detector' and skip_vision_camera:
                     subsystem.start(skip_vision_camera=True)
+                elif name == 'vision_navigator' and skip_vision_camera:
+                    subsystem.start(skip_camera=True)
                 else:
                     subsystem.start()
                 logger.info(f"Started {name}")

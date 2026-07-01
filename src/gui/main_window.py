@@ -360,9 +360,15 @@ class MainWindow(QMainWindow):
         try:
             import platform
             
-            # Try different camera backends and indices
-            camera_indices = [0, 1]  # Try camera 0 and 1
-            backends = []
+            # Prefer configured camera id, then common fallbacks
+            preferred_id = 0
+            if self.system_manager and self.system_manager.config:
+                vision_cfg = self.system_manager.config.get('obstacle_detection', {}).get('vision', {})
+                preferred_id = vision_cfg.get('camera_id', 0)
+            camera_indices = []
+            for idx in (preferred_id, 0, 1):
+                if idx not in camera_indices:
+                    camera_indices.append(idx)
             
             if platform.system() == 'Windows':
                 backends = [cv2.CAP_DSHOW, cv2.CAP_MSMF, cv2.CAP_ANY]
@@ -374,10 +380,10 @@ class MainWindow(QMainWindow):
             for camera_id in camera_indices:
                 for backend in backends:
                     try:
-                        if platform.system() == 'Windows' and backend != cv2.CAP_ANY:
-                            self.camera = cv2.VideoCapture(camera_id, backend)
-                        else:
+                        if backend == cv2.CAP_ANY:
                             self.camera = cv2.VideoCapture(camera_id)
+                        else:
+                            self.camera = cv2.VideoCapture(camera_id, backend)
                         
                         if self.camera.isOpened():
                             # Give camera a moment to initialize
